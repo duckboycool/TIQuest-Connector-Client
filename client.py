@@ -30,6 +30,7 @@ CONFETTI_EXPLOSIVENESS_SIGNAL = 0xb3
 SPRITE_SIGNAL = 0xb4
 LOCATION_SIGNAL_OFFSET = 0xc0  # Also sent from calculator for location checks
 ITEM_SEND_SIGNAL = 0xd0
+IGNORE_SIGNAL = 0xf0  # Sent by calc just to check connection
 COMPLETED_LOC_VALUE = 0xfe
 GOAL_VALUE = b"\x42\xe0"
 
@@ -42,17 +43,20 @@ class TIQuestCommandProcessor(ClientCommandProcessor):
         """
         assert isinstance(self.ctx, TIQuestContext)
         if not port:
-            ports = comports()
-            if not ports:
-                logger.info("Did not find any serial ports to connect to. Is the calculator ready to connect?")
-                return False
-            if len(ports) > 1:
-                port_names = [p.name for p in ports]
-                logger.info(f"Found multiple serial ports, specify which to connect to: {', '.join(port_names)}")
-                return False
-            port = ports[0].name
+            if self.ctx.last_port:
+                port = self.ctx.last_port
+            else:
+                ports = comports()
+                if not ports:
+                    logger.info("Did not find any serial ports to connect to. Is the calculator ready to connect?")
+                    return False
+                if len(ports) > 1:
+                    port_names = [p.name for p in ports]
+                    logger.info(f"Found multiple serial ports, specify which to connect to: {', '.join(port_names)}")
+                    return False
+                port = ports[0].name
 
-        if not self.ctx.location_icons:
+        if not self.ctx.location_icons or not self.ctx.server:
             logger.error("Haven't received location info, cannot send data to calc")
             return False
 
@@ -89,26 +93,34 @@ class TIQuestCommandProcessor(ClientCommandProcessor):
                     connector.write(value.to_bytes(2))
 
         except serial.SerialException:
-            logger.info("Failed to complete opening handshake with device. Is it the correct one?")
+            logger.info("Failed to complete opening handshake with device. Is the device correct and ready to link?")
+            exc_info = sys.exc_info()
+            logger.debug("Handshake error", exc_info=exc_info)
             return False
 
         try:
             self.ctx.serial_connection = serial.Serial(port, timeout=0, write_timeout=3)
         except serial.SerialException:
             logger.info("Completed handshake, but failed to establish further connection")
+            exc_info = sys.exc_info()
+            logger.debug("Secondary connection error", exc_info=exc_info)
             return False
 
         logger.info(f"Successfully linked to calculator ({port})")
+        self.ctx.last_port = port
         return True
 
     def _cmd_unlink(self) -> bool:
-        """Disconnect from current calculator connection."""
+        """Disconnect from current calculator connection. Clears last port to automatically link to if client reconnects."""
         assert isinstance(self.ctx, TIQuestContext)
         if self.ctx.serial_connection:
             port = self.ctx.serial_connection.port
             self.ctx.serial_connection.close()
             self.ctx.serial_connection = None
             logger.info(f"Disconnected from calculator ({port})")
+        elif self.ctx.last_port:
+            logger.info(f"No current connection, cleared last port ({self.ctx.last_port})")
+            self.ctx.last_port = ""
         else:
             logger.info("No current connection")
         return True
@@ -119,6 +131,7 @@ class TIQuestContext(CommonContext):
     items_handling = 0b111
     command_processor = TIQuestCommandProcessor
     serial_connection: serial.Serial | None = None
+    last_port: str = ""
     location_icons: list[int] | None = None
     slot_data: dict[str, Any]
 
@@ -127,6 +140,14 @@ class TIQuestContext(CommonContext):
             await super(TIQuestContext, self).server_auth(password_requested)
         await self.get_username()
         await self.send_connect()
+
+    async def disconnect(self, *args: Any, **kwargs: Any) -> None:
+        self.finished_game = False
+        self.location_icons = None
+        if self.serial_connection:
+            self.serial_connection.close()
+            self.serial_connection = None
+        await super().disconnect(*args, **kwargs)
 
     def on_package(self, cmd: str, args: dict):
         if cmd == "Connected":
@@ -151,7 +172,11 @@ class TIQuestContext(CommonContext):
                 if network_item.location in self.checked_locations:
                     icons.append(COMPLETED_LOC_VALUE)
                 elif self.slot_info[network_item.player].game == "APQuest":
-                    icons.append(ITEM_CODES[network_item.item - 1])
+                    if network_item.item == 7:
+                        # Math trap, show as confetti cannon
+                        icons.append(ITEM_CODES[5])
+                    else:
+                        icons.append(ITEM_CODES[network_item.item - 1])
                 else:
                     icons.append(AP_ITEM_CODE)
             if len(icons) == 6:
@@ -160,6 +185,13 @@ class TIQuestContext(CommonContext):
                 logger.error("Didn't get expected location count when scouting, linking will fail")
                 return
             self.location_icons = icons
+
+            # Should be ready to connect to calculator now, auto-connect if there's a last port
+            if self.last_port:
+                assert issubclass(self.command_processor, TIQuestCommandProcessor)
+                if not self.command_processor(self)._cmd_link_calc(self.last_port):
+                    # Connection failed, clear port
+                    self.last_port = ""
 
     def make_gui(self):
         from kvui import GameManager
@@ -185,7 +217,10 @@ async def game_watcher(ctx: TIQuestContext):
                     b1, b2 = value
                     if b1 == LOCATION_SIGNAL_OFFSET:
                         await ctx.check_locations([b2])
-                    else:
+
+                        assert ctx.location_icons
+                        ctx.location_icons[LOCATION_ORDER[b2]] = COMPLETED_LOC_VALUE
+                    elif b1 != IGNORE_SIGNAL:
                         logger.debug(f"Unexpected value received: {value}")
         await asyncio.sleep(0.02)
 
