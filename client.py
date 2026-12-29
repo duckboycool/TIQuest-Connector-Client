@@ -30,6 +30,7 @@ CONFETTI_EXPLOSIVENESS_SIGNAL = 0xb3
 SPRITE_SIGNAL = 0xb4
 LOCATION_SIGNAL_OFFSET = 0xc0  # Also sent from calculator for location checks
 ITEM_SEND_SIGNAL = 0xd0
+COMPLETED_LOC_VALUE = 0xfe
 GOAL_VALUE = b"\x42\xe0"
 
 
@@ -147,7 +148,9 @@ class TIQuestContext(CommonContext):
             locs.sort(key=lambda l: LOCATION_ORDER[l.location])
             icons = []
             for network_item in locs:
-                if self.slot_info[network_item.player].game == "APQuest":
+                if network_item.location in self.checked_locations:
+                    icons.append(COMPLETED_LOC_VALUE)
+                elif self.slot_info[network_item.player].game == "APQuest":
                     icons.append(ITEM_CODES[network_item.item - 1])
                 else:
                     icons.append(AP_ITEM_CODE)
