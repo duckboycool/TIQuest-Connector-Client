@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import sys
 from typing import Any
@@ -35,6 +36,31 @@ COMPLETED_LOC_VALUE = 0xfe
 GOAL_VALUE = b"\x42\xe0"
 
 
+def find_calc_port() -> str | None:
+    ports = comports()
+
+    if not ports:
+        logger.info("Did not find any serial ports to connect to. Is the calculator ready to connect?")
+        return None
+
+    # Try to find using pid and vid first (matching CDC ACM ids)
+    calc_ports = [p for p in ports if p.vid == 5824 and p.pid == 1505]
+    if len(calc_ports) > 1:
+        port_devs = [p.device for p in calc_ports]
+        logger.info("Found multiple serial ports with matching descriptors, "
+                    f"specify which to connect to: {', '.join(port_devs)}")
+        return None
+    if len(calc_ports) == 1:
+        return calc_ports[0].device
+
+    if len(ports) > 1:
+        port_devs = [p.device for p in ports]
+        logger.info("No serial ports with matching descriptors found. "
+                    f"Other ports found, specify which to connect to: {', '.join(port_devs)}")
+        return None
+    return ports[0].device
+
+
 class TIQuestCommandProcessor(ClientCommandProcessor):
     def _cmd_link_calc(self, port: str = "") -> bool:
         """
@@ -46,15 +72,10 @@ class TIQuestCommandProcessor(ClientCommandProcessor):
             if self.ctx.last_port:
                 port = self.ctx.last_port
             else:
-                ports = comports()
-                if not ports:
-                    logger.info("Did not find any serial ports to connect to. Is the calculator ready to connect?")
+                auto_port = find_calc_port()
+                if not auto_port:
                     return False
-                if len(ports) > 1:
-                    port_names = [p.name for p in ports]
-                    logger.info(f"Found multiple serial ports, specify which to connect to: {', '.join(port_names)}")
-                    return False
-                port = ports[0].name
+                port = auto_port
 
         if not self.ctx.location_icons or not self.ctx.server:
             logger.error("Haven't received location info, cannot send data to calc")
@@ -92,8 +113,14 @@ class TIQuestCommandProcessor(ClientCommandProcessor):
                     value = (ITEM_SEND_SIGNAL << 8) + ITEM_CODES[network_item.item - 1]
                     connector.write(value.to_bytes(2))
 
-        except serial.SerialException:
-            logger.info("Failed to complete opening handshake with device. Is the device correct and ready to link?")
+        except serial.SerialException as e:
+            if e.errno == errno.ENOENT:
+                logger.info("Could not find serial port. Is the device correct?")
+            elif e.errno == errno.EACCES:
+                logger.info("Could not open port due to PermissionError. "
+                            "The device may have disconnected or need to be given permissions for the current user.")
+            else:
+                logger.info("Failed to complete opening handshake with device. Is the device correct and ready to link?")
             exc_info = sys.exc_info()
             logger.debug("Handshake error", exc_info=exc_info)
             return False
@@ -205,7 +232,12 @@ async def game_watcher(ctx: TIQuestContext):
     while not ctx.exit_event.is_set():
         if ctx.serial_connection:
             try:
-                value = ctx.serial_connection.read(2)
+                # Read until hitting something besides the ignore signal
+                while True:
+                    value = ctx.serial_connection.read(2)
+                    if not value or value[0] != IGNORE_SIGNAL:
+                        break
+
             except serial.SerialException:
                 ctx.serial_connection = None
                 logger.info("Connection to calculator lost")
@@ -220,7 +252,7 @@ async def game_watcher(ctx: TIQuestContext):
 
                         assert ctx.location_icons
                         ctx.location_icons[LOCATION_ORDER[b2]] = COMPLETED_LOC_VALUE
-                    elif b1 != IGNORE_SIGNAL:
+                    else:
                         logger.debug(f"Unexpected value received: {value}")
         await asyncio.sleep(0.02)
 
