@@ -276,6 +276,8 @@ def run_client(*args):
         await ctx.exit_event.wait()
         await ctx.shutdown()
 
+    init_logging("TIQuestClient", exception_logger="Client")
+
     import colorama
 
     parser = get_base_parser()
@@ -288,5 +290,4 @@ def run_client(*args):
 
 
 if __name__ == "__main__":
-    init_logging("TIQuestClient", exception_logger="Client")
     run_client(*sys.argv[1:])
