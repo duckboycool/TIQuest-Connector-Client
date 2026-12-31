@@ -19,7 +19,7 @@ def run_terminal_hook(*args):
 
 components.append(
     Component("TIQuest Client", description="Connector client for playing APQuest on a TI-84 Plus CE calculator.",
-              func=run, component_type=Type.CLIENT)
+              func=run, component_type=Type.CLIENT, game_name="APQuest", supports_uri=True)
 )
 components.append(
     Component("Serial Terminal Hook", description="Runs a Text Client on a terminal connected through a serial port.\n"

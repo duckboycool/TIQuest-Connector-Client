@@ -7,7 +7,7 @@ from .util import find_calc_port
 
 import serial
 
-from CommonClient import ClientCommandProcessor, CommonContext, get_base_parser, server_loop, logger
+from CommonClient import ClientCommandProcessor, CommonContext, get_base_parser, handle_url_arg, server_loop, logger
 from NetUtils import ClientStatus
 from Utils import async_start, init_logging, gui_enabled
 
@@ -253,7 +253,10 @@ def run_client(*args):
     import colorama
 
     parser = get_base_parser()
+    parser.add_argument("url", nargs="?", help="Archipelago connection URL")
+
     args = parser.parse_args(args)
+    args = handle_url_arg(args)
 
     colorama.just_fix_windows_console()
 
